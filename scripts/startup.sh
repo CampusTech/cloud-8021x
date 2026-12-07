@@ -2335,9 +2335,13 @@ CRED_FILE="/run/fleet-credentials.json"
 [ -f "$CRED_FILE" ] || exit 0
 
 SERIAL="$SERIAL" python3 << 'PYEOF'
-import json, urllib.request, urllib.parse, os, time, sys
+import json, urllib.request, urllib.parse, os, re, time, sys
 
 serial = os.environ["SERIAL"]
+# SERIAL comes from the client-supplied EAP identity; only search for values
+# shaped like a hardware serial.
+if not re.fullmatch(r"[A-Za-z0-9-]{6,32}", serial):
+    sys.exit(0)
 with open("/run/fleet-credentials.json") as f:
     cred = json.load(f)
 base = cred["url"].rstrip("/")
@@ -2355,19 +2359,19 @@ def get(path):
 # Search by serial, then fetch details by numeric ID. Fleet 5 removed
 # /hosts/identifier/:identifier (410 Gone); both calls work on 4.96 and 5.
 # The search also matches hostnames and other fields, so page until the exact
-# serial turns up or results run out.
+# serial turns up or results run out. Capped at 10 pages (1000 hosts, well
+# above fleet size) so a broad query can't fan out into unbounded API calls.
 try:
-    host_id, page = None, 0
-    while host_id is None:
+    host_id = None
+    for page in range(10):
         q = urllib.parse.urlencode({"query": serial, "per_page": 100, "page": page})
         hosts = get(f"/api/v1/fleet/hosts?{q}").get("hosts") or []
-        for h in hosts:
-            if (h.get("hardware_serial") or "").upper() == serial.upper():
-                host_id = int(h["id"])
-                break
-        if host_id is None and len(hosts) < 100:
-            sys.exit(0)
-        page += 1
+        host_id = next((int(h["id"]) for h in hosts
+                        if (h.get("hardware_serial") or "").upper() == serial.upper()), None)
+        if host_id is not None or len(hosts) < 100:
+            break
+    if host_id is None:
+        sys.exit(0)
     host = get(f"/api/v1/fleet/hosts/{host_id}").get("host") or {}
 except Exception:
     sys.exit(0)

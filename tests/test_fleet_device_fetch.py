@@ -18,7 +18,7 @@ def fetch_body():
 
 
 class FleetDeviceFetchTests(unittest.TestCase):
-    def run_fetch(self, routes):
+    def run_fetch(self, routes, serial='ABC123'):
         seen = []
 
         def urlopen(req, timeout=None):
@@ -34,7 +34,7 @@ class FleetDeviceFetchTests(unittest.TestCase):
             cred.write_text(json.dumps({'url': 'https://fleet.example', 'token': 't'}))
             code = fetch_body().replace('/run/fleet-credentials.json', str(cred)) \
                                .replace('/etc/freeradius/3.0/fleet-device-cache.json', str(cache))
-            with patch('urllib.request.urlopen', urlopen), patch.dict('os.environ', {'SERIAL': 'ABC123'}):
+            with patch('urllib.request.urlopen', urlopen), patch.dict('os.environ', {'SERIAL': serial}):
                 try:
                     exec(compile(code, 'fleet-device-fetch', 'exec'), {'__name__': '__main__'})
                 except SystemExit:
@@ -73,6 +73,22 @@ class FleetDeviceFetchTests(unittest.TestCase):
         })
         self.assertIn('/api/v1/fleet/hosts/7', seen)
         self.assertEqual(cache['ABC123']['device_name'], 'Mac')
+
+
+    def test_rejects_malformed_serial_without_calling_fleet(self):
+        # SERIAL derives from the client-supplied EAP identity.
+        for bad in ('A', 'a b', 'x' * 64, '../hosts', 'ABC%20'):
+            with self.subTest(serial=bad):
+                seen, cache = self.run_fetch({}, serial=bad)
+                self.assertEqual(seen, [])
+                self.assertEqual(cache, {})
+
+    def test_stops_after_page_cap(self):
+        full = {'hosts': [{'id': i, 'hardware_serial': 'NOPE'} for i in range(100)]}
+        routes = {f'/api/v1/fleet/hosts?query=ABC123&per_page=100&page={p}': full for p in range(50)}
+        seen, cache = self.run_fetch(routes)
+        self.assertLessEqual(len(seen), 10)
+        self.assertEqual(cache, {})
 
 
 if __name__ == '__main__':
