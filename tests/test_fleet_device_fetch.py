@@ -45,7 +45,7 @@ class FleetDeviceFetchTests(unittest.TestCase):
         # Fleet 5 returns 410 for /hosts/identifier/:identifier. The list search
         # plus detail-by-id path works on both Fleet 4.96 and Fleet 5.
         seen, cache = self.run_fetch({
-            '/api/v1/fleet/hosts?query=ABC123&per_page=10': {'hosts': [
+            '/api/v1/fleet/hosts?query=ABC123&per_page=100&page=0': {'hosts': [
                 {'id': 9, 'hardware_serial': 'XABC1234'},
                 {'id': 7, 'hardware_serial': 'abc123'},
             ]},
@@ -58,8 +58,21 @@ class FleetDeviceFetchTests(unittest.TestCase):
         self.assertEqual(cache['ABC123']['device_name'], 'Mac')
 
     def test_unknown_serial_leaves_cache_untouched(self):
-        _, cache = self.run_fetch({'/api/v1/fleet/hosts?query=ABC123&per_page=10': {'hosts': []}})
+        _, cache = self.run_fetch({'/api/v1/fleet/hosts?query=ABC123&per_page=100&page=0': {'hosts': []}})
         self.assertEqual(cache, {})
+
+
+    def test_pages_until_exact_serial_match(self):
+        # Search also matches hostnames etc.; the exact serial can be on a later page.
+        decoys = [{'id': 100 + i, 'hardware_serial': f'ZABC123{i:03d}'} for i in range(100)]
+        seen, cache = self.run_fetch({
+            '/api/v1/fleet/hosts?query=ABC123&per_page=100&page=0': {'hosts': decoys},
+            '/api/v1/fleet/hosts?query=ABC123&per_page=100&page=1': {'hosts': [
+                {'id': 7, 'hardware_serial': 'ABC123'}]},
+            '/api/v1/fleet/hosts/7': {'host': {'display_name': 'Mac', 'end_users': []}},
+        })
+        self.assertIn('/api/v1/fleet/hosts/7', seen)
+        self.assertEqual(cache['ABC123']['device_name'], 'Mac')
 
 
 if __name__ == '__main__':

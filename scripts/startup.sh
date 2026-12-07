@@ -2354,13 +2354,21 @@ def get(path):
 
 # Search by serial, then fetch details by numeric ID. Fleet 5 removed
 # /hosts/identifier/:identifier (410 Gone); both calls work on 4.96 and 5.
+# The search also matches hostnames and other fields, so page until the exact
+# serial turns up or results run out.
 try:
-    q = urllib.parse.urlencode({"query": serial, "per_page": 10})
-    match = [h for h in get(f"/api/v1/fleet/hosts?{q}").get("hosts") or []
-             if (h.get("hardware_serial") or "").upper() == serial.upper()]
-    if not match:
-        sys.exit(0)
-    host = get(f"/api/v1/fleet/hosts/{int(match[0]['id'])}").get("host") or {}
+    host_id, page = None, 0
+    while host_id is None:
+        q = urllib.parse.urlencode({"query": serial, "per_page": 100, "page": page})
+        hosts = get(f"/api/v1/fleet/hosts?{q}").get("hosts") or []
+        for h in hosts:
+            if (h.get("hardware_serial") or "").upper() == serial.upper():
+                host_id = int(h["id"])
+                break
+        if host_id is None and len(hosts) < 100:
+            sys.exit(0)
+        page += 1
+    host = get(f"/api/v1/fleet/hosts/{host_id}").get("host") or {}
 except Exception:
     sys.exit(0)
 if not host:
