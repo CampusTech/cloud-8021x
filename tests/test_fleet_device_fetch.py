@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -18,10 +19,14 @@ def fetch_body():
 
 
 class FleetDeviceFetchTests(unittest.TestCase):
-    def run_fetch(self, routes, serial='ABC123'):
+    def run_fetch(self, routes, serial='ABC123', clock=None, timeouts=None):
         seen = []
 
         def urlopen(req, timeout=None):
+            if timeouts is not None:
+                timeouts.append((clock[0] if clock else 0, timeout))
+            if clock is not None:
+                clock[0] += 5
             url = urllib.parse.urlsplit(req.full_url)
             path = url.path + ('?' + url.query if url.query else '')
             seen.append(path)
@@ -34,7 +39,9 @@ class FleetDeviceFetchTests(unittest.TestCase):
             cred.write_text(json.dumps({'url': 'https://fleet.example', 'token': 't'}))
             code = fetch_body().replace('/run/fleet-credentials.json', str(cred)) \
                                .replace('/etc/freeradius/3.0/fleet-device-cache.json', str(cache))
-            with patch('urllib.request.urlopen', urlopen), patch.dict('os.environ', {'SERIAL': serial}):
+            mono = (lambda: clock[0]) if clock is not None else time.monotonic
+            with patch('urllib.request.urlopen', urlopen), patch('time.monotonic', mono), \
+                    patch.dict('os.environ', {'SERIAL': serial}):
                 try:
                     exec(compile(code, 'fleet-device-fetch', 'exec'), {'__name__': '__main__'})
                 except SystemExit:
@@ -89,6 +96,29 @@ class FleetDeviceFetchTests(unittest.TestCase):
         seen, cache = self.run_fetch(routes)
         self.assertLessEqual(len(seen), 10)
         self.assertEqual(cache, {})
+
+
+    def test_whole_lookup_fits_inside_caller_timeout(self):
+        # The RADIUS module kills the fetch after 15s; every request must
+        # finish inside one shared deadline below that.
+        full = {'hosts': [{'id': i, 'hardware_serial': 'NOPE'} for i in range(100)]}
+        routes = {f'/api/v1/fleet/hosts?query=ABC123&per_page=100&page={p}': full for p in range(10)}
+        clock, timeouts = [1000.0], []
+        seen, _ = self.run_fetch(routes, clock=clock, timeouts=timeouts)
+        start = 1000.0
+        self.assertTrue(timeouts, timeouts)
+        for at, t in timeouts:
+            # Each request is capped at 10s and can't run past start + 12s.
+            self.assertTrue(0 < t <= 10, timeouts)
+            self.assertLessEqual(at + t, start + 12, timeouts)
+        self.assertLess(len(seen), 10)
+
+    def test_wrapper_execs_python_so_timeout_kills_it(self):
+        # subprocess.run(timeout=15) kills only its direct child. exec makes
+        # python that child instead of an orphaned grandchild of bash.
+        text = (ROOT / 'scripts/startup.sh').read_text()
+        block = text.split("cat > /usr/local/bin/fleet-device-fetch.sh << 'FLEETFETCHEOF'", 1)[1]
+        self.assertIn("exec python3 << 'PYEOF'", block.split('FLEETFETCHEOF', 1)[0])
 
 
 if __name__ == '__main__':

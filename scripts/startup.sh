@@ -2334,7 +2334,10 @@ CRED_FILE="/run/fleet-credentials.json"
 [ -n "$SERIAL" ] || exit 1
 [ -f "$CRED_FILE" ] || exit 0
 
-SERIAL="$SERIAL" python3 << 'PYEOF'
+# exec: python replaces bash, so the RADIUS module's subprocess timeout kills
+# the lookup itself instead of orphaning it.
+export SERIAL
+exec python3 << 'PYEOF'
 import json, urllib.request, urllib.parse, os, re, time, sys
 
 serial = os.environ["SERIAL"]
@@ -2349,12 +2352,18 @@ token = cred["token"]
 if not base or not token:
     sys.exit(0)
 
+# One deadline for the whole lookup, under the RADIUS module's 15s timeout.
+deadline = time.monotonic() + 12
+
 def get(path):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("fleet lookup deadline exceeded")
     req = urllib.request.Request(base + path, headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
     })
-    return json.loads(urllib.request.urlopen(req, timeout=10).read()) or {}
+    return json.loads(urllib.request.urlopen(req, timeout=min(10, remaining)).read()) or {}
 
 # Search by serial, then fetch details by numeric ID. Fleet 5 removed
 # /hosts/identifier/:identifier (410 Gone); both calls work on 4.96 and 5.
@@ -2401,9 +2410,10 @@ if os.path.isfile(CACHE_FILE):
     with open(CACHE_FILE) as f:
         cache = json.load(f)
 cache[serial] = entry
-with open(CACHE_FILE + ".tmp", "w") as f:
+tmp = f"{CACHE_FILE}.{os.getpid()}.tmp"
+with open(tmp, "w") as f:
     json.dump(cache, f)
-os.replace(CACHE_FILE + ".tmp", CACHE_FILE)
+os.replace(tmp, CACHE_FILE)
 PYEOF
 FLEETFETCHEOF
     chmod 755 /usr/local/bin/fleet-device-fetch.sh
