@@ -2345,18 +2345,24 @@ token = cred["token"]
 if not base or not token:
     sys.exit(0)
 
-# The by-identifier endpoint accepts serial/uuid/hostname.
-api_url = f"{base}/api/v1/fleet/hosts/identifier/{urllib.parse.quote(serial, safe='')}"
-req = urllib.request.Request(api_url, headers={
-    "Authorization": f"Bearer {token}",
-    "Accept": "application/json",
-})
+def get(path):
+    req = urllib.request.Request(base + path, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    })
+    return json.loads(urllib.request.urlopen(req, timeout=10).read()) or {}
+
+# Search by serial, then fetch details by numeric ID. Fleet 5 removed
+# /hosts/identifier/:identifier (410 Gone); both calls work on 4.96 and 5.
 try:
-    resp = urllib.request.urlopen(req, timeout=10)
+    q = urllib.parse.urlencode({"query": serial, "per_page": 10})
+    match = [h for h in get(f"/api/v1/fleet/hosts?{q}").get("hosts") or []
+             if (h.get("hardware_serial") or "").upper() == serial.upper()]
+    if not match:
+        sys.exit(0)
+    host = get(f"/api/v1/fleet/hosts/{int(match[0]['id'])}").get("host") or {}
 except Exception:
     sys.exit(0)
-
-host = (json.loads(resp.read()) or {}).get("host") or {}
 if not host:
     sys.exit(0)
 
