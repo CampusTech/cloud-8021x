@@ -2334,10 +2334,17 @@ CRED_FILE="/run/fleet-credentials.json"
 [ -n "$SERIAL" ] || exit 1
 [ -f "$CRED_FILE" ] || exit 0
 
-SERIAL="$SERIAL" python3 << 'PYEOF'
-import json, urllib.request, urllib.parse, os, time, sys
+# exec: python replaces bash, so the RADIUS module's subprocess timeout kills
+# the lookup itself instead of orphaning it.
+export SERIAL
+exec python3 << 'PYEOF'
+import json, urllib.request, urllib.parse, os, re, time, sys
 
 serial = os.environ["SERIAL"]
+# SERIAL comes from the client-supplied EAP identity; only search for values
+# shaped like a hardware serial.
+if not re.fullmatch(r"[A-Za-z0-9-]{6,32}", serial):
+    sys.exit(0)
 with open("/run/fleet-credentials.json") as f:
     cred = json.load(f)
 base = cred["url"].rstrip("/")
@@ -2345,18 +2352,38 @@ token = cred["token"]
 if not base or not token:
     sys.exit(0)
 
-# The by-identifier endpoint accepts serial/uuid/hostname.
-api_url = f"{base}/api/v1/fleet/hosts/identifier/{urllib.parse.quote(serial, safe='')}"
-req = urllib.request.Request(api_url, headers={
-    "Authorization": f"Bearer {token}",
-    "Accept": "application/json",
-})
+# One deadline for the whole lookup, under the RADIUS module's 15s timeout.
+deadline = time.monotonic() + 12
+
+def get(path):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("fleet lookup deadline exceeded")
+    req = urllib.request.Request(base + path, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    })
+    return json.loads(urllib.request.urlopen(req, timeout=min(10, remaining)).read()) or {}
+
+# Search by serial, then fetch details by numeric ID. Fleet 5 removed
+# /hosts/identifier/:identifier (410 Gone); both calls work on 4.96 and 5.
+# The search also matches hostnames and other fields, so page until the exact
+# serial turns up or results run out. Capped at 10 pages (1000 hosts, well
+# above fleet size) so a broad query can't fan out into unbounded API calls.
 try:
-    resp = urllib.request.urlopen(req, timeout=10)
+    host_id = None
+    for page in range(10):
+        q = urllib.parse.urlencode({"query": serial, "per_page": 100, "page": page})
+        hosts = get(f"/api/v1/fleet/hosts?{q}").get("hosts") or []
+        host_id = next((int(h["id"]) for h in hosts
+                        if (h.get("hardware_serial") or "").upper() == serial.upper()), None)
+        if host_id is not None or len(hosts) < 100:
+            break
+    if host_id is None:
+        sys.exit(0)
+    host = get(f"/api/v1/fleet/hosts/{host_id}").get("host") or {}
 except Exception:
     sys.exit(0)
-
-host = (json.loads(resp.read()) or {}).get("host") or {}
 if not host:
     sys.exit(0)
 
@@ -2383,9 +2410,10 @@ if os.path.isfile(CACHE_FILE):
     with open(CACHE_FILE) as f:
         cache = json.load(f)
 cache[serial] = entry
-with open(CACHE_FILE + ".tmp", "w") as f:
+tmp = f"{CACHE_FILE}.{os.getpid()}.tmp"
+with open(tmp, "w") as f:
     json.dump(cache, f)
-os.replace(CACHE_FILE + ".tmp", CACHE_FILE)
+os.replace(tmp, CACHE_FILE)
 PYEOF
 FLEETFETCHEOF
     chmod 755 /usr/local/bin/fleet-device-fetch.sh
