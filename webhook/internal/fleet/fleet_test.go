@@ -117,6 +117,10 @@ func TestLookupHostByIdentity_BYODAndExactMatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/latest/fleet/hosts" && r.URL.Query().Get("query") == tc.identity {
+					_, _ = w.Write([]byte(`{"hosts":[]}`)) // no host owns this numeric serial
+					return
+				}
 				if r.URL.Path != "/api/latest/fleet/hosts/"+tc.identity {
 					t.Errorf("unexpected path: %s", r.URL.Path)
 				}
@@ -153,5 +157,28 @@ func TestLookupHostByIdentity_Fleet5Path(t *testing.T) {
 	host, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "SERIAL123")
 	if err != nil || host == nil || !host.Enrolled {
 		t.Fatalf("got host=%v err=%v, want enrolled host", host, err)
+	}
+}
+
+// A numeric serial shadowed by another host's ID must still resolve to its
+// owner via the exact-serial search fallback.
+func TestLookupHostByIdentity_NumericSerialShadowedByHostID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/latest/fleet/hosts/000433":
+			_, _ = w.Write([]byte(`{"host":{"id":433,"hardware_serial":"OTHER","mdm":{"enrollment_status":"On (automatic)"}}}`))
+		case r.URL.Path == "/api/latest/fleet/hosts" && r.URL.Query().Get("query") == "000433":
+			_, _ = w.Write([]byte(`{"hosts":[{"id":9,"hardware_serial":"0004331"},{"id":12,"hardware_serial":"000433"}]}`))
+		case r.URL.Path == "/api/latest/fleet/hosts/12":
+			_, _ = w.Write([]byte(`{"host":{"id":12,"hardware_serial":"000433","mdm":{"enrollment_status":"On (automatic)"}}}`))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	host, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "000433")
+	if err != nil || host == nil || host.ID != 12 || !host.Enrolled {
+		t.Fatalf("got host=%+v err=%v, want enrolled host 12", host, err)
 	}
 }
