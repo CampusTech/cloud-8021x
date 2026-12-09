@@ -488,6 +488,28 @@ resource "datadog_monitor" "stepca_kms_errors" {
   tags           = ["service:smallstep-ca", "managed-by:terraform"]
 }
 
+# Authorizing webhook denying issuance. The webhook fails closed on any Fleet
+# lookup error, and step-ca returns that deny to devices as an HTTP 500 on
+# finalize, so the only other symptom is "Campus Wi-Fi profile failed" in
+# Fleet. That is how the Fleet 5 /hosts/identifier removal (2026-12-08) went
+# unnoticed for a day. Baseline is ~5 denies/month (worst hour: 4); that outage
+# ran 10-20/hour. Grouped by provisioner, not host: the LB spreads one device's
+# retries across both nodes.
+resource "datadog_monitor" "stepca_webhook_denies" {
+  count   = local.smallstep_datadog_enabled ? 1 : 0
+  name    = "Smallstep webhook denying certificate issuance"
+  type    = "query alert"
+  query   = "sum(last_2h):sum:smallstep.x509.webhook_authorized.count{service:smallstep-ca,success:false} by {provisioner}.as_count() > 10"
+  message = "The ACME/SCEP authorizing webhook denied >10 {{provisioner.name}} certificate requests in 2h (warning >5). Devices see this as HTTP 500 and the Wi-Fi certificate profile fails to install in the MDM. Check why on the RADIUS VMs: `sudo journalctl -u acme-authz-webhook | grep deny`. `fleet lookup failed (fail-closed)` means the Fleet API call is broken (token, outage, or a removed endpoint); `not an enrolled Fleet host` means real unenrolled devices.${local.dd_notify}"
+  monitor_thresholds {
+    critical = 10
+    warning  = 5
+  }
+  notify_no_data      = false
+  require_full_window = false
+  tags                = ["service:smallstep-ca", "managed-by:terraform"]
+}
+
 # -----------------------------------------------------------------------------
 # RADIUS monitors (the FreeRADIUS dashboard had none either)
 # -----------------------------------------------------------------------------
