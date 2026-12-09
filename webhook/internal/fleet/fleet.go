@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -87,28 +88,35 @@ func (c *Client) LookupHostByIdentity(ctx context.Context, identity string) (*Ho
 	if !allDigits(identity) {
 		return nil, nil
 	}
-	var sr struct {
-		Hosts []struct {
-			ID             int    `json:"id"`
-			HardwareSerial string `json:"hardware_serial"`
-		} `json:"hosts"`
-	}
-	// ponytail: first page only; an exact serial search returns a handful of hosts.
-	q := url.Values{"query": {identity}, "per_page": {"100"}}
-	if err := c.getJSON(ctx, "/api/latest/fleet/hosts?"+q.Encode(), &sr); err != nil {
-		return nil, err
-	}
-	for _, cand := range sr.Hosts {
-		if cand.HardwareSerial != identity {
-			continue
+	// query is a substring match across several host fields, so page until the
+	// exact serial turns up. Cap pages so a pathological query can't stall issuance.
+	const perPage, maxPages = 100, 10
+	for page := 0; page < maxPages; page++ {
+		var sr struct {
+			Hosts []struct {
+				ID             int    `json:"id"`
+				HardwareSerial string `json:"hardware_serial"`
+			} `json:"hosts"`
 		}
-		hr, err := c.get(ctx, fmt.Sprintf("/api/latest/fleet/hosts/%d", cand.ID))
-		if err != nil || hr == nil || hr.Host == nil {
+		q := url.Values{"query": {identity}, "per_page": {strconv.Itoa(perPage)}, "page": {strconv.Itoa(page)}}
+		if err := c.getJSON(ctx, "/api/latest/fleet/hosts?"+q.Encode(), &sr); err != nil {
 			return nil, err
 		}
-		return hr.match(identity), nil
+		for _, cand := range sr.Hosts {
+			if cand.HardwareSerial != identity {
+				continue
+			}
+			hr, err := c.get(ctx, fmt.Sprintf("/api/latest/fleet/hosts/%d", cand.ID))
+			if err != nil || hr == nil || hr.Host == nil {
+				return nil, err
+			}
+			return hr.match(identity), nil
+		}
+		if len(sr.Hosts) < perPage {
+			return nil, nil
+		}
 	}
-	return nil, nil
+	return nil, fmt.Errorf("fleet serial search for numeric identity exceeded %d pages", maxPages)
 }
 
 // match builds a Host only if the response is exactly the requested serial or

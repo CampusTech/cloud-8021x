@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,5 +181,52 @@ func TestLookupHostByIdentity_NumericSerialShadowedByHostID(t *testing.T) {
 	host, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "000433")
 	if err != nil || host == nil || host.ID != 12 || !host.Enrolled {
 		t.Fatalf("got host=%+v err=%v, want enrolled host 12", host, err)
+	}
+}
+
+// The exact serial owner may sit past the first page of substring matches.
+func TestLookupHostByIdentity_NumericSerialOnLaterPage(t *testing.T) {
+	decoys := make([]string, 100)
+	for i := range decoys {
+		decoys[i] = fmt.Sprintf(`{"id":%d,"hardware_serial":"X433%d"}`, 1000+i, i)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/latest/fleet/hosts/433":
+			_, _ = w.Write([]byte(`{"host":{"id":433,"hardware_serial":"OTHER","mdm":{"enrollment_status":"On (automatic)"}}}`))
+		case r.URL.Path == "/api/latest/fleet/hosts" && r.URL.Query().Get("page") == "0":
+			_, _ = w.Write([]byte(`{"hosts":[` + strings.Join(decoys, ",") + `]}`))
+		case r.URL.Path == "/api/latest/fleet/hosts" && r.URL.Query().Get("page") == "1":
+			_, _ = w.Write([]byte(`{"hosts":[{"id":12,"hardware_serial":"433"}]}`))
+		case r.URL.Path == "/api/latest/fleet/hosts/12":
+			_, _ = w.Write([]byte(`{"host":{"id":12,"hardware_serial":"433","mdm":{"enrollment_status":"On (automatic)"}}}`))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	host, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "433")
+	if err != nil || host == nil || host.ID != 12 {
+		t.Fatalf("got host=%+v err=%v, want host 12", host, err)
+	}
+}
+
+// Hitting the page cap is an error so the caller fails closed and logs it.
+func TestLookupHostByIdentity_NumericSerialSearchCapped(t *testing.T) {
+	full := make([]string, 100)
+	for i := range full {
+		full[i] = fmt.Sprintf(`{"id":%d,"hardware_serial":"X433%d"}`, 1000+i, i)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/latest/fleet/hosts/433" {
+			_, _ = w.Write([]byte(`{"host":{"id":433,"hardware_serial":"OTHER"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"hosts":[` + strings.Join(full, ",") + `]}`))
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "433"); err == nil {
+		t.Fatal("expected error after page cap")
 	}
 }
