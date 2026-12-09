@@ -171,7 +171,7 @@ func TestSCEPChallengeHandler(t *testing.T) {
 func TestSCEP_BYODEnrollmentIdentity(t *testing.T) {
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	fleetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/latest/fleet/hosts/identifier/"+id {
+		if r.URL.Path != "/api/latest/fleet/hosts/"+id {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

@@ -68,7 +68,11 @@ func enrolledFromStatus(s string) bool {
 // LookupHostByIdentity returns (host, nil) for an exact serial/UUID match, (nil, nil) if no such
 // host (404), or (nil, error) on any transport/non-2xx/parse failure.
 func (c *Client) LookupHostByIdentity(ctx context.Context, identity string) (*Host, error) {
-	u := fmt.Sprintf("%s/api/latest/fleet/hosts/identifier/%s", c.base, url.PathEscape(identity))
+	// Fleet 5 removed GET /hosts/identifier/:identifier (410 Gone); GET /hosts/:id
+	// now accepts a host ID, serial, UUID or hostname. An all-digit identity is
+	// tried as a host ID first, so the exact serial/UUID check below is what
+	// keeps a numeric identity from authorizing a different host.
+	u := fmt.Sprintf("%s/api/latest/fleet/hosts/%s", c.base, url.PathEscape(identity))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err

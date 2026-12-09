@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,7 +15,7 @@ func TestLookupHostByIdentity_Found(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path != "/api/latest/fleet/hosts/identifier/SERIAL123" {
+		if r.URL.Path != "/api/latest/fleet/hosts/SERIAL123" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -111,10 +112,12 @@ func TestLookupHostByIdentity_BYODAndExactMatch(t *testing.T) {
 		{"uuid case", "01234567-89AB-CDEF-0123-456789ABCDEF", `{"host":{"id":42,"uuid":"` + enrollment + `","mdm":{"enrollment_status":"On (personal)"}}}`, true},
 		{"hostname collision", "chosen-name", `{"host":{"id":42,"hostname":"chosen-name","uuid":"different","hardware_serial":"SERIAL","mdm":{"enrollment_status":"On (manual)"}}}`, false},
 		{"wrong host", enrollment, `{"host":{"id":42,"uuid":"different","hardware_serial":"SERIAL","mdm":{"enrollment_status":"On (manual)"}}}`, false},
+		// Fleet 5 resolves an all-digit :id as a host ID before trying serials.
+		{"numeric identity resolves to another host id", "1234567890", `{"host":{"id":1234567890,"uuid":"different","hardware_serial":"OTHERSERIAL","mdm":{"enrollment_status":"On (automatic)"}}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/latest/fleet/hosts/identifier/"+tc.identity {
+				if r.URL.Path != "/api/latest/fleet/hosts/"+tc.identity {
 					t.Errorf("unexpected path: %s", r.URL.Path)
 				}
 				_, _ = w.Write([]byte(tc.response))
@@ -128,5 +131,27 @@ func TestLookupHostByIdentity_BYODAndExactMatch(t *testing.T) {
 				t.Fatalf("got host %v, want found=%v", host, tc.want)
 			}
 		})
+	}
+}
+
+// Fleet 5 removed GET /hosts/identifier/:identifier (410 Gone). Pin the client
+// to the replacement so a regression shows up here, not as fail-closed denies.
+func TestLookupHostByIdentity_Fleet5Path(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/latest/fleet/hosts/identifier/") {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		if r.URL.Path != "/api/latest/fleet/hosts/SERIAL123" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"host":{"id":7,"hardware_serial":"SERIAL123","mdm":{"enrollment_status":"On (automatic)"}}}`))
+	}))
+	defer srv.Close()
+	host, err := New(srv.URL, "token", time.Second).LookupHostByIdentity(context.Background(), "SERIAL123")
+	if err != nil || host == nil || !host.Enrolled {
+		t.Fatalf("got host=%v err=%v, want enrolled host", host, err)
 	}
 }
