@@ -284,7 +284,7 @@ The Fleet-managed counterpart of the Jamf lookup below — use this if Fleet is 
 - `device_model` — hardware model (e.g. `Mac16,5`)
 - If `rewrite_username = true`, overwrites `User-Name` in the reply to `email - serial` so UniFi and accounting show the owner
 
-The cache is built on boot and refreshed every five minutes with VLAN policy enabled, or every 30 minutes otherwise. Cache misses trigger a background single-host fetch (`GET /api/v1/fleet/hosts/identifier/{serial}`, does not block auth). If Fleet is unreachable or the device isn't found, the serial is used as-is.
+The cache is built on boot and refreshed every five minutes with VLAN policy enabled, or every 30 minutes otherwise. Cache misses trigger a background single-host fetch (`GET /api/v1/fleet/hosts?query={serial}` with an exact serial match, then `GET /api/v1/fleet/hosts/{id}`; does not block auth). If Fleet is unreachable or the device isn't found, the serial is used as-is.
 
 > **Fleet and Jamf are mutually exclusive** — both populate the same enrichment fields. Set `enable_fleet_lookup = true` **or** `jamf_url`, not both (Terraform rejects both).
 
