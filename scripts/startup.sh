@@ -3424,11 +3424,23 @@ server default {
             Tmp-String-6 := "%%{Packet-Src-IP-Address}"
         }
 %{ if unifi_source_discovery_enabled ~}
-        radius_source_check {
-            reject = 1
-            fail = 1
+        # The check forks Python, so run it once per EAP conversation and bind
+        # the admitted source to the server-side session. rlm_eap does not tie
+        # a State to its source address: later rounds must come from the same
+        # source and client, and a missing binding fails closed.
+        if (!&State) {
+            radius_source_check {
+                reject = 1
+                fail = 1
+            }
+            if (reject || fail) {
+                reject
+            }
+            update session-state {
+                Tmp-String-8 := "%%{Packet-Src-IP-Address} %%{client:shortname}"
+            }
         }
-        if (reject || fail) {
+        elsif (!&session-state:Tmp-String-8 || &session-state:Tmp-String-8 != "%%{Packet-Src-IP-Address} %%{client:shortname}") {
             reject
         }
 %{ endif ~}
