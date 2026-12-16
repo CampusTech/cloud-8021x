@@ -3424,12 +3424,17 @@ server default {
             Tmp-String-6 := "%%{Packet-Src-IP-Address}"
         }
 %{ if unifi_source_discovery_enabled ~}
-        radius_source_check {
-            reject = 1
-            fail = 1
-        }
-        if (reject || fail) {
-            reject
+        # The check forks Python. Run it on the first packet of each EAP
+        # conversation only: later rounds must present a State that matches a
+        # session this check already admitted, or rlm_eap rejects them.
+        if (!&State) {
+            radius_source_check {
+                reject = 1
+                fail = 1
+            }
+            if (reject || fail) {
+                reject
+            }
         }
 %{ endif ~}
 %{ if certificate_inventory_enabled ~}

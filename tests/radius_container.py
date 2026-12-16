@@ -1,6 +1,7 @@
 """Test fixture executed only inside the disposable Debian container."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -16,6 +17,7 @@ CERTIFICATE_MODE = '--certificate-inventory' in sys.argv
 ATTESTED_ACME = '--attested-acme' in sys.argv
 SOURCE_DISCOVERY = '--source-discovery' in sys.argv
 SOURCE_STATE = Path('/var/lib/radius-sources/state.json')
+SOURCE_CHECKS = Path('/tmp/source-checks.log')
 AUTH_LOG = Path('/var/log/freeradius/radius-auth.json')
 ACCT_LOG = Path('/var/log/freeradius/radius-acct.json')
 NO_VLAN = 'unassigned'  # Access-Accept with no tunnel attributes; None means reject.
@@ -51,6 +53,12 @@ def configure():
         end = source.index('\nSOURCECHECKEOF', start) + len('\nSOURCECHECKEOF')
         parts.append(source[start:end])
         parts.append('ln -sf "$RADDB/mods-available/radius_source_check" "$RADDB/mods-enabled/radius_source_check"')
+        # Count real checks: each one forks Python, so it must not run per EAP round.
+        parts.append("sed -i 's|program = \"/usr/bin/python3 |program = \"/usr/local/bin/count-source-check |' "
+                     '"$RADDB/mods-available/radius_source_check"')
+        Path('/usr/local/bin/count-source-check').write_text(
+            '#!/bin/sh\necho "$*" >> ' + str(SOURCE_CHECKS) + '\nexec /usr/bin/python3 "$@"\n')
+        Path('/usr/local/bin/count-source-check').chmod(0o755)
     else:
         (RADDB / 'mods-enabled/radius_source_check').unlink(missing_ok=True)
     subprocess.run(['bash'], input='\n'.join(parts), text=True, check=True)
@@ -368,6 +376,9 @@ def authenticate(name, certificate='personal-enrollment-id', expected=(200,), af
 
 
 def main():
+    # Some Docker runtimes start `docker exec` with umask 0000; FreeRADIUS refuses
+    # world-writable config, so match a normal Debian shell.
+    os.umask(0o022)
     configure()
     with open('/tmp/radius-debug.log', 'w') as log:
         server = subprocess.Popen(['freeradius', '-X'], stdout=log, stderr=subprocess.STDOUT)
@@ -432,7 +443,11 @@ def main():
             inventory()
             if SOURCE_DISCOVERY:
                 source_state()
+                SOURCE_CHECKS.write_text('')
+                SOURCE_CHECKS.chmod(0o666)
                 dynamic = authenticate('fresh-discovered-source', source_ip='127.0.0.5')
+                checks = SOURCE_CHECKS.read_text().splitlines()
+                assert len(checks) == 1, ('source check must run once per EAP conversation', checks)
                 if CERTIFICATE_MODE:
                     accounting('fresh-discovered-source', dynamic, source_ip='127.0.0.5')
                 authenticate('unobserved-source-spoofed-nas', source_ip='127.0.0.6',
