@@ -46,6 +46,7 @@ class SourceConfigTests(unittest.TestCase):
         self.assertIn('radius_source_check {', script)
         authorize = script.split('    authorize {', 1)[1].split('    authenticate {', 1)[0]
         self.assertIn('if (!&State) {\n            radius_source_check {', authorize)
+        self.assertIn('elsif (!&session-state:Tmp-String-8 || ', authorize)
         self.assertIn('OnUnitActiveSec=1min', script)
         self.assertIn('$INCLUDE /etc/freeradius/3.0/clients-discovered.conf', script)
         self.assertNotIn('radius_source_check {', render(source_discovery=False))
